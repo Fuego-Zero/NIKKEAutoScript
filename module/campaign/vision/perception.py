@@ -430,6 +430,16 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     west_ramp = 350. <= x <= 414. and 441. <= y <= 539.
     west_junction = 338. <= x <= 368. and 539. < y <= 588.
     upper_elevator_exit = 892. <= x <= 970. and 306. <= y <= 403.
+    probes = (player + [[0, 0], [-28, -24], [28, -24], [-28, 24], [28, 24]]).tolist()
+    if (chapter_40_bridge_landing(full['position']) and .59 <= full['road_iou'] < ACCEPT_ROAD_IOU
+            and full['coarse_margin'] >= .125 and full['parameter_spread_px'] <= 14.):
+        # 40-28B-1 战后小队来到分岔，复核圆环左侧的主路以及右侧的转角。
+        landing_windows = (((255, 138, 381, 299), .85), ((240, 140, 375, 291), .85),
+                           ((234, 155, 378, 297), .83))
+        result = match_chapter_40_windows(matcher, panel, road, valid, player, full['position'],
+                                          full, landing_windows, probes)
+        if result is not full:
+            return dict(result, chapter_40_expanded_registration=True)
     east_bridge = 1025. <= x <= 1074. and 360. <= y <= 423.
     if east_bridge:
         spread_limit = 34. if y >= 400. else 20.
@@ -500,7 +510,6 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
         return full
     if not iou_floor <= full['road_iou'] < ACCEPT_ROAD_IOU or full['coarse_margin'] < margin_floor:
         return full
-    probes = (player + [[0, 0], [-28, -24], [28, -24], [-28, 24], [28, 24]]).tolist()
     # 战后路口的粗搜尺度差异较大，两个窗口都须从全图独立找位，再核对与粗搜位置的距离。
     anchor = None if west_junction else full['position']
     result = match_chapter_40_windows(matcher, panel, road, valid, player, anchor, full, windows, probes)
@@ -609,6 +618,12 @@ def chapter_40_bridge_position(position):
     return 1039. <= x <= 1077. and 375. <= y <= 420.
 
 
+def chapter_40_bridge_landing(position):
+    """40-28B-1 战后小队所在的桥头分岔。"""
+    x, y = position
+    return 1068. <= x <= 1080. and 401. <= y <= 419.
+
+
 def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
     """用实测圆环和已确认的小队位置消除东侧桥头紧凑地图的相似道路歧义。"""
     try:
@@ -633,7 +648,12 @@ def match_chapter_40_bridge_neighborhood(matcher, panel, road, valid, player, ex
     height, width = panel.shape[:2]
     # 朝桥头目标平移时，圆环下移且上面同时出现另一层路面，窄窗之间仍可互证。
     shifted_view = 223 <= center_x <= 260 and 269 <= center_y <= 283
-    if shifted_view:
+    landing_view = (chapter_40_bridge_landing(expected_position)
+                    and 238 <= center_x <= 254 and 252 <= center_y <= 267)
+    if landing_view:
+        # 40-28B-1 战后桥头回中，圆环左上方的横路和右侧转角均在当前画面中。
+        spans = ((74, 115, 57, 32, .88), (79, 125, 54, 31, .875))
+    elif shifted_view:
         spans = ((46, 102, 89, 34, .75), (52, 112, 90, 35, .75))
     else:
         spans = ((46, 102, 89, 34, .85), (52, 112, 90, 35, .85), (50, 110, 75, 36, .87))
