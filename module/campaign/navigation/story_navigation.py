@@ -13,7 +13,8 @@ from module.campaign.vision.detection import detect_scene
 from module.campaign.vision.offscreen import squad_offscreen
 from module.campaign.vision.enemy_direction import match_target_direction
 from module.campaign.route_planning import route_path
-from module.campaign.vision.perception import compact_road_masks, squad_arrow
+from module.campaign.vision.perception import (CHAPTER_40_MAP_SHA256, chapter_40_north_ramp,
+                                               compact_road_masks, project_centers, squad_arrow)
 from module.campaign.vision.story_marker import marked_ring, story_markers
 from module.logger import logger
 
@@ -34,7 +35,7 @@ class VisibleEnemyFound(Exception):
 def story_frame(session, squad):
     """获取一帧独立接受的紧凑视口配准、脚圈及主线模板，不使用旧镜头缓存替代当前证据。
 
-    小队底图位置由进入找敌人流程前的可信观测提供；本帧只定位镜头和敌人，不重新校验小队圆环。
+    小队底图位置由进入找敌人流程前的可信观测提供。北侧连接道允许用当前圆环复核镜头。
     返回 None 表示当前帧不足以确定主线身份；窗口、输入、战斗等安全异常由调用方处理。
     """
     field = session.win.client()
@@ -45,14 +46,21 @@ def story_frame(session, squad):
     if detect_scene(field, ('scene_ground_mechanism_off',)):
         return None
     panel, road, valid = compact_road_masks(field)
-    view = compact_viewport(session, session.owner.observer.matcher, panel, road, valid)
+    matcher = session.owner.observer.matcher
+    stationary = session.stationary_squad()
+    north_ramp = (stationary is not None and stationary[0] >= 1046.
+                  and chapter_40_north_ramp(stationary) and matcher.digest == CHAPTER_40_MAP_SHA256)
+    if north_ramp:
+        view = compact_viewport(session, matcher, panel, road, valid, field=field, squad_position=stationary)
+    else:
+        view = compact_viewport(session, matcher, panel, road, valid)
     if view['status'] != 'accepted':
         logger.info(f'主线目标视野配准未通过：道路重合度 {view["iou"]:.3f}；不采用目标坐标或发送移动点击。')
         return None
     rings = observe_rings(field, panel, view['matrix'], view['viewport'], observe_squad=False)
     ring = marked_ring(markers, rings.centers)
     view.update(panel_size=list(panel.shape[1::-1]), roi_to_map=view['matrix'])
-    return dict(field=field, rings=rings, ring=ring, scale=view['a'], view=view)
+    return dict(field=field, rings=rings, ring=ring, scale=view['a'], view=view, north_ramp=north_ramp)
 
 
 def visible_enemy_route(session, field, click):
@@ -213,26 +221,40 @@ def story_ex_frames(before, after, position):
     return tuple(frames)
 
 
+def story_centered_scale_stable(before, after):
+    """复核两帧居中时视口附近的投影尺度。"""
+    if before.get('north_ramp') and after.get('north_ramp'):
+        # 连接道的两次正确配准可能取不同透视参数，以注视点四周的实际投影变化为准。
+        probes = (np.asarray(goto.GAZE) + [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12]]).tolist()
+        first = np.asarray(project_centers(probes, before['view']['matrix']))
+        second = np.asarray(project_centers(probes, after['view']['matrix']))
+        drift = (first[1:] - first[0]) - (second[1:] - second[0])
+        return np.max(np.linalg.norm(drift, axis=1)) <= 5.
+    return abs(after['scale'] / before['scale'] - 1.) <= .12
+
+
 def story_enemy_centered(before, after):
     """用两帧居中的主线脚圈与视口附近唯一小地图敌人建立位置对应，不外推远处菱形坐标。
 
-    调用前须通过两帧主线脚圈居中、镜头尺度与位置稳定检查。小地图候选使用既有 30 地图
-    像素目标范围，两帧必须各唯一且类型一致，敌人位置漂移不超过既有 12 地图像素。
+    两帧主线脚圈、镜头尺度与位置均须通过稳定检查。小地图候选两帧各只允许一个，且类型
+    一致、位置差不超过 12 地图像素。北侧连接道允许匹配距离视口略远的普通敌人。
     返回 None 表示没有此范围内敌人，调用方才可使用地面位置兜底；竞争或冲突直接报错。
     EX 返回 Boss 候选及独立纠正证据，由状态层拒绝已通过真实 EX 弹窗确认的位置。
     """
     if (story_ground(before) is None or story_ground(after) is None
-            or abs(after['scale'] / before['scale'] - 1.) > .12
+            or not story_centered_scale_stable(before, after)
             or np.linalg.norm(np.asarray(after['view']['viewport']) - before['view']['viewport']) > 12
             or np.linalg.norm(np.asarray(after['ring']) - before['ring']) > 15):
         raise ValueError('主线脚圈未通过两帧居中与镜头稳定检查')
     candidates = []
+    north_ramp = before.get('north_ramp') and after.get('north_ramp')
     for frame in (before, after):
         position = story_ground(frame)
         if position is None:
             raise ValueError('主线脚圈未居中，不能关联小地图敌人')
         candidates.append([(kind, np.asarray(point, float)) for kind, point in frame['rings'].enemies
-                           if np.linalg.norm(np.asarray(point) - position) <= 30])
+                           if np.linalg.norm(np.asarray(point) - position) <= (
+                               48. if north_ramp and kind == 'minimap_enemy_normal' else 30.)])
     if not any(candidates):
         return None
     if any(len(items) != 1 for items in candidates):
@@ -285,8 +307,8 @@ def reveal_story_marker(session):
 def locate_story_target(session, squad):
     """有限平移定位主线脚圈，以已确认敌人或两帧居中的视口中心作为路程目的地。
 
-    最多四次平移，只向已识别的脚圈调整镜头，不按悬浮标记做地图投影。保留本次定位中最多
-    四个已识别主线脚圈的参考帧，优先用早期帧积累位移证据；单个参考帧匹配失败不影响其余帧，
+    通常最多四次平移，只向已识别的脚圈调整镜头。北侧连接道只给已复核且接近中心的脚圈补一次短拖。
+    优先用早期已识别主线脚圈的参考帧积累位移证据；单个参考帧匹配失败不影响其余帧，
     每对帧仍须通过原有身份与运动校验。小队不可定位且离屏标记也未确认时禁止拖动，以免按下点
     落在小队上变成走位。地面目标须连续两帧处于注视点 40 客户区像素内，尺度变化
     不超过 12%、视口偏差不超过 12 地图像素、脚圈偏差不超过 15 客户区像素，并通过道路归属校验；
@@ -304,9 +326,12 @@ def locate_story_target(session, squad):
         changed = reveal_story_marker(session)
         before = story_frame(session, squad)
         references = []
-        for attempt in range(MAX_PANS + 1):
+        stationary = session.stationary_squad()
+        extra_pan = (stationary is not None and stationary[0] >= 1046. and chapter_40_north_ramp(stationary)
+                     and session.owner.observer.matcher.digest == CHAPTER_40_MAP_SHA256)
+        for attempt in range(MAX_PANS + 1 + int(extra_pan)):
             if before is None:
-                if attempt == MAX_PANS:
+                if attempt >= MAX_PANS:
                     break
                 field = session.win.client()
                 session.identity(field)
@@ -329,7 +354,7 @@ def locate_story_target(session, squad):
                 session.pause(.35)
                 after = story_frame(session, squad)
                 confirmed = story_ground(after)
-                if (confirmed is None or abs(after['scale'] / before['scale'] - 1.) > .12
+                if (confirmed is None or not story_centered_scale_stable(before, after)
                         or np.linalg.norm(confirmed - position) > 12
                         or np.linalg.norm(after['ring'] - before['ring']) > 15):
                     raise ValueError('主线地面位置未通过两帧居中复核')
@@ -355,8 +380,12 @@ def locate_story_target(session, squad):
                 logger.info(f'主线地面路程目标已通过两帧居中与道路校验：'
                             f'底图位置 {np.round(position, 1).tolist()}，镜头平移 {attempt} 次。')
                 return changed
-            if attempt == MAX_PANS:
-                break
+            if attempt >= MAX_PANS:
+                ring = before['ring']
+                # 连接道实测第四次仍差 44 像素，只有识别到近中心的同一脚圈才补一次短拖。
+                if (not extra_pan or attempt > MAX_PANS or ring is None
+                        or np.linalg.norm(np.subtract(ring, goto.VIEWPORT_PIXEL)) > 60.):
+                    break
             field = before['field']
             arrow = squad_arrow(field)
             if arrow is None and squad_offscreen(field) is None:

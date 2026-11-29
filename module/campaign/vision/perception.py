@@ -447,6 +447,12 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
         result = review_chapter_40_north_approach(matcher, panel, road, valid, player, full, probes)
         if result is not full:
             return result
+    if (1024. <= x <= 1039. and 201. <= y <= 215.
+            and 320. <= player[0] <= 352. and 255. <= player[1] <= 278.
+            and .64 <= full['road_iou'] < ACCEPT_ROAD_IOU and full['coarse_margin'] >= .095
+            and full['parameter_spread_px'] <= 35.):
+        # 40-32 战后连接道的转角靠近窗口上沿，保留失败状态并让最后一次重试换取下移视野。
+        return dict(full, chapter_40_north_ramp_reframe=True)
     if (chapter_40_bridge_landing(full['position']) and .59 <= full['road_iou'] < ACCEPT_ROAD_IOU
             and full['coarse_margin'] >= .125 and full['parameter_spread_px'] <= 14.):
         # 40-28B-1 战后小队来到分岔，复核圆环左侧的主路以及右侧的转角。
@@ -560,6 +566,7 @@ def review_chapter_40_north_approach(matcher, panel, road, valid, player, full, 
     margin, spread = full['coarse_margin'], full['parameter_spread_px']
     deviation_limit = 40.
     local_margin, local_spread = .018, 22.
+    post_battle = False
     if 1087. <= x <= 1097. and 366. <= y <= 379. and margin >= .125 and spread <= 66.:
         windows = (((247, 148, 386, 296), .85), ((234, 155, 378, 297), .85))
         in_region = chapter_40_north_approach
@@ -575,6 +582,20 @@ def review_chapter_40_north_approach(matcher, panel, road, valid, player, full, 
         windows = (((239, 167, 391, 318), .855), ((236, 161, 369, 291), .82))
         in_region = chapter_40_north_platform_entry
         deviation_limit = 45.
+    elif (1023. <= x <= 1040. and 202. <= y <= 216. and .64 <= full['road_iou']
+          and 314. <= player[0] <= 365. and 276. <= player[1] <= 295.
+          and margin >= .08 and spread <= 24.):
+        # 小队刚过 40-32 时，两个较宽窗口都要包含上层的转角和脚下连接道。
+        post_battle = True
+        windows = (((48, 170, 424, 366), .71), ((47, 174, 428, 361), .715),
+                   ((44, 172, 424, 357), .71), ((64, 167, 445, 353), .72),
+                   ((61, 172, 443, 359), .72), ((60, 172, 430, 367), .72),
+                   ((53, 177, 438, 362), .715), ((50, 173, 427, 368), .715))
+        deviation_limit = 27.
+        local_margin, local_spread = .048, 30.
+
+        def in_region(position):
+            return 1043. <= position[0] <= 1055. and 205. <= position[1] <= 212.
     elif 1019. <= x <= 1035. and 194. <= y <= 208. and margin >= .095 and spread <= 24.:
         if full['road_iou'] < .64:
             return full
@@ -599,9 +620,12 @@ def review_chapter_40_north_approach(matcher, panel, road, valid, player, full, 
     else:
         return full
     fresh = MapMatcher(matcher.package)
-    for index, ((left, top, right, bottom), minimum) in enumerate(windows):
+    matches = []
+    for index, (bounds, minimum) in enumerate(windows):
+        left, top, right, bottom = bounds
+        require_primary = not index and not post_battle
         if any(not (left <= px < right and top <= py < bottom) for px, py in probes):
-            if not index:
+            if require_primary:
                 return full
             continue
         window = np.s_[top:bottom, left:right]
@@ -613,21 +637,30 @@ def review_chapter_40_north_approach(matcher, panel, road, valid, player, full, 
             result = fresh.match_panel(panel, local_road, local_valid, player)
             points = project_centers(probes, result['roi_to_map'])
         except (ValueError, cv2.error):
-            if not index:
+            if require_primary:
                 return full
             continue
         if (not in_region(result['position']) or result['road_iou'] < minimum
                 or result['coarse_margin'] < local_margin or result['parameter_spread_px'] > local_spread):
-            if not index:
+            if require_primary:
                 return full
             continue
-        if not index:
-            if np.linalg.norm(np.subtract(result['position'], full['position'])) > deviation_limit:
+        if (require_primary or post_battle) and np.linalg.norm(
+                np.subtract(result['position'], full['position'])) > deviation_limit:
+            if require_primary:
                 return full
-            primary, primary_points = result, points
-        elif np.max(np.linalg.norm(np.subtract(primary_points, points), axis=1)) <= 8.:
-            return dict(primary, status='accepted', coverage_bounds=list(windows[0][0]),
+            continue
+        for primary, primary_points, primary_bounds in matches:
+            if np.max(np.linalg.norm(np.subtract(primary_points, points), axis=1)) > 8.:
+                continue
+            if post_battle and primary['position'][0] < 1046.:
+                if result['position'][0] < 1046.:
+                    continue
+                primary, primary_bounds = result, bounds
+            return dict(primary, status='accepted', coverage_bounds=list(primary_bounds),
                         coarse_margin=full['coarse_margin'], chapter_40_expanded_registration=True)
+        if require_primary or post_battle:
+            matches.append((result, points, bounds))
     return full
 
 
@@ -773,10 +806,29 @@ def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
     ramp = chapter_40_north_ramp(known_squad)
     try:
         panel, road, valid, ring = minimap_masks(image)
-        if ((past_bend or platform_entry or ramp)
-                and not (101. <= ring[0] <= 116. and 87. <= ring[1] <= 101.)):
+        centered = 101. <= ring[0] <= 116. and 87. <= ring[1] <= 101.
+        shifted_ramp = (ramp and known_squad[0] >= 1046.
+                        and 116. < ring[0] <= 150. and 87. <= ring[1] <= 125.)
+        near_center = (ramp and known_squad[0] >= 1046.
+                       and 113. <= ring[0] <= 122. and 99. <= ring[1] <= 105.)
+        if (past_bend or platform_entry or ramp) and not (centered or shifted_ramp or near_center):
             return original
-        if ramp:
+        if near_center:
+            windows = (((82, 73, 174, 155), .72), ((79, 76, 177, 159), .71),
+                       ((74, 73, 178, 159), .71))
+        elif shifted_ramp and ring[1] > 101.:
+            # 镜头继续向北时，圆环和下方弯道一起移到视口右下。
+            windows = (((88, 79, 183, 161), .725), ((95, 80, 178, 153), .735),
+                       ((97, 80, 185, 158), .72))
+            if ring[0] > 138. or ring[1] > 113.:
+                dx, dy = map(int, np.rint(np.maximum(ring - [130., 108.], 0.)))
+                windows = tuple(((left + dx, top + dy, right + dx, bottom + dy), score)
+                                for (left, top, right, bottom), score in windows)
+        elif shifted_ramp:
+            # 主线镜头向北侧敌人平移时，保留右移圆环周围的两片连续道路。
+            windows = (((85, 68, 180, 150), .735), ((88, 68, 178, 141), .735),
+                       ((94, 69, 182, 147), .735))
+        elif ramp:
             # 坡道上方的平路和右下弯道处于不同深度，复核实测圆环附近。
             windows = (((75, 73, 174, 155), .71), ((68, 68, 172, 154), .708),
                        ((71, 74, 143, 142), .719))
@@ -804,7 +856,10 @@ def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
 
 def review_chapter_40_ramp_neighborhood(matcher, panel, road, valid, player, expected_position):
     """复核横移后照到完整拐角的连接道，限制在未移动的小队附近。"""
-    if not (315. <= player[0] <= 353. and 251. <= player[1] <= 278.):
+    horizontal = 315. <= player[0] <= 353. and 251. <= player[1] <= 278.
+    reframed = (1046. <= expected_position[0] and 314. <= player[0] <= 365.
+                and 276. <= player[1] <= 295.)
+    if not (horizontal or reframed):
         return None
     fresh = MapMatcher(matcher.package)
     full = fresh.match_panel(panel, road, valid, player)

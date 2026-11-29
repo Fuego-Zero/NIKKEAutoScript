@@ -70,6 +70,7 @@ PAN_SETTLE_SECONDS = 1.0
 # 展开定位首次失败后仅补一次小幅地图平移，避免在相同视野上反复更换侦察目标。
 EXPANDED_RETRY_PIXELS = 60.
 CHAPTER_40_RAMP_RETRY_PIXELS = 140.
+CHAPTER_40_RAMP_REFRAME_PIXELS = 50.
 # 战斗接管的固定点击落点（客户区像素）：准备弹窗的两个按钮、弹窗右上角关闭和 AUTO 开关；
 # 结算继续落点由当前帧 END_FIGHTING 提示定位，不使用画面中心代替。
 # 战败的两个点（重新挑战／返回）由执行层按重试次数选用，常量放这里是为了所有落点在一处。
@@ -1268,12 +1269,19 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
             ramp = (known_squad is not None and self.localizer.matcher.digest == CHAPTER_40_MAP_SHA256
                     and chapter_40_north_ramp(known_squad))
             horizontal = CHAPTER_40_RAMP_RETRY_PIXELS if ramp else EXPANDED_RETRY_PIXELS
-            logger.info(f'展开地图定位未通过：小幅平移 {horizontal:.0f} 客户区像素后重试（1/1）。')
-            self.win.capture()
-            self.pan_expanded((1., 0.), distance=horizontal)
-            field = self.win.client()
-            self.identity(field)
-            snapshot = self.observe_frame(field, **options)
+            offsets = [((1., 0.), horizontal)]
+            if ramp and known_squad[0] >= 1046.:
+                offsets.append(((0., 1.), CHAPTER_40_RAMP_REFRAME_PIXELS))
+            for attempt, (direction, distance) in enumerate(offsets, 1):
+                logger.info(f'展开地图定位未通过：沿 {points_text(direction)} 平移 '
+                            f'{distance:.0f} 客户区像素后重试（{attempt}/{len(offsets)}）。')
+                self.win.capture()
+                self.pan_expanded(direction, distance=distance)
+                field = self.win.client()
+                self.identity(field)
+                snapshot = self.observe_frame(field, **options)
+                if snapshot.get('localization') == 'accepted':
+                    break
             if snapshot.get('localization') != 'accepted':
                 self.owner.last_snapshot = snapshot
                 self.preview(field)
@@ -1461,7 +1469,16 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
                 goto.map_open(self.win, reset=True)
                 expanded = True
             elif attempt:
-                self.pan_expanded(PAN_DIRECTIONS[(attempt - 1) % len(PAN_DIRECTIONS)])
+                diagnostics = snapshot.get('localization_diagnostics') or {}
+                if attempt == LOCALIZE_RETRIES - 1 and diagnostics.get('chapter_40_north_ramp_reframe'):
+                    logger.info('第 40 章北侧连接道配准未通过，向下微调展开地图以复核转角。')
+                    ring = snapshot['minimap']['squad']
+                    distance = CHAPTER_40_RAMP_REFRAME_PIXELS
+                    if ring is not None and ring[1] >= 269.:
+                        distance -= 6.
+                    self.pan_expanded((0., 1.), distance=distance)
+                else:
+                    self.pan_expanded(PAN_DIRECTIONS[(attempt - 1) % len(PAN_DIRECTIONS)])
             snapshot = self.observe_frame(self.win.client())
             if snapshot['localization'] == 'accepted':
                 logger.info(f"第 {attempt + 1}/{LOCALIZE_RETRIES} 次展开视野重试定位成功："
@@ -1552,9 +1569,15 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
                 and self.localizer.matcher.digest == CHAPTER_40_MAP_SHA256
                 and chapter_40_north_ramp(stationary))
         horizontal = CHAPTER_40_RAMP_RETRY_PIXELS if ramp else EXPANDED_RETRY_PIXELS
+        # 40-32 战后水平拖过来只见到接道的一部分，再向下移一小段以露出转角。
+        reframe = ramp and stationary[0] >= 1046.
         self.scout_failure = None
-        for attempt in range(2):
-            if attempt:
+        for attempt in range(3 if reframe else 2):
+            if attempt == 2:
+                logger.info('第 40 章北侧连接道侦察未通过，向下微调展开地图以复核转角。')
+                self.win.capture()
+                self.pan_expanded((0., 1.), distance=CHAPTER_40_RAMP_REFRAME_PIXELS)
+            elif attempt:
                 self.win.capture()
                 self.pan_expanded((1., 0.), distance=horizontal)
             panel = self.win.capture()

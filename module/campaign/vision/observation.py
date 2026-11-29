@@ -260,7 +260,8 @@ class CampaignObserver:
             name: result[name] for name in ('road_iou', 'coarse_margin', 'parameter_spread_px', 'anchor_error')
             if name in result}
         for name in ('chapter_40_south_registration', 'chapter_40_ring_viewport',
-                     'chapter_40_expanded_registration', 'chapter_40_west_ramp_registration'):
+                     'chapter_40_expanded_registration', 'chapter_40_west_ramp_registration',
+                     'chapter_40_north_ramp_reframe'):
             if result.get(name):
                 snapshot['localization_diagnostics'][name] = True
         if result['status'] != 'accepted':
@@ -291,6 +292,10 @@ class CampaignObserver:
             snapshot['localization'] = 'needs_review'
             snapshot['squad'] = None
             snapshot['localization_diagnostics']['squad_on_road'] = False
+            if (known_squad is None and result.get('chapter_40_expanded_registration')
+                    and 1044. <= squad[0] <= 1055. and 212. <= squad[1] <= 219.
+                    and 320. <= player[0] <= 355. and 255. <= player[1] <= 278.):
+                snapshot['localization_diagnostics']['chapter_40_north_ramp_reframe'] = True
             self.report_localization_error(
                 chapter, 'squad_off_road',
                 f'小队坐标 {points_text(squad)} 无法归属章节道路；拒绝作为导航起点')
