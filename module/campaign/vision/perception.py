@@ -434,15 +434,18 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
         spread_limit = 112. if west_junction else (48. if west_ramp else (30. if elevator_exit else 10.))
     if full['parameter_spread_px'] > spread_limit:
         return full
+    alternate_windows = None
     if upper_elevator_exit:
         # 40-25 电梯出口附近的上层道路和全图边缘形状不同，分别复核出口横路与左侧折角。
-        iou_floor, margin_floor = .66, .19
-        if player[0] < 225.:
+        iou_floor, margin_floor = .65, .19
+        if player[0] < 252.:
             right = int(np.ceil(player[0])) + 31
             bottom = int(np.ceil(player[1])) + 29
-            windows = (((60, 100, right, min(462, bottom)), .78),
-                       ((22, 80, right + 8, min(462, bottom + 6)), .76),
-                       ((92, 95, right, min(462, bottom + 4)), .77))
+            alternate_windows = (((60, 100, right, min(462, bottom)), .78),
+                                 ((22, 80, right + 8, min(462, bottom + 6)), .76),
+                                 ((92, 95, right, min(462, bottom + 4)), .77))
+        if player[0] < 225.:
+            windows, alternate_windows = alternate_windows, None
         elif player[0] < 252.:
             windows = (((160, 180, 435, 329), .77), ((80, 100, 283, 322), .79),
                        ((60, 100, 298, 319), .77))
@@ -450,6 +453,11 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
             right = min(486, int(player[0]) + 34)
             windows = (((60, 100, right, 322), .77),
                        ((180, 100, min(486, right + 6), 325), .77))
+            if 342. <= player[0] <= 378. and 260. <= player[1] <= 299.:
+                # 战后向横道右侧短移，需要在同一帧验证超过 40 底图像素的前方覆盖。
+                alternate_windows = windows
+                forward = int(np.ceil(player[0])) + 68
+                windows = (((100, 100, forward, 320), .74), ((120, 105, forward - 3, 326), .74))
         else:
             windows = (((180, 180, 455, 326), .77), ((60, 100, 298, 319), .77),
                        ((160, 180, 435, 329), .77))
@@ -477,6 +485,10 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     # 战后路口的粗搜尺度差异较大，两个窗口都须从全图独立找位，再核对与粗搜位置的距离。
     anchor = None if west_junction else full['position']
     result = match_chapter_40_windows(matcher, panel, road, valid, player, anchor, full, windows, probes)
+    # 战后标记会改变道路遮罩。优先验证较宽的观测范围，其次复核当前圆环附近的轮廓。
+    if result is full and alternate_windows is not None:
+        result = match_chapter_40_windows(matcher, panel, road, valid, player, anchor,
+                                          full, alternate_windows, probes)
     if west_junction and np.linalg.norm(np.subtract(result['position'], full['position'])) > 24.:
         return full
     return full if result is full else dict(result, chapter_40_expanded_registration=True)
