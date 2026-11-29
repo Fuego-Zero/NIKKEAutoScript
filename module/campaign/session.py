@@ -28,7 +28,8 @@ from module.campaign.vision.chapter import chapter_identity
 from module.campaign.vision import battle
 from module.campaign.vision.minimap import terrain
 from module.campaign.vision.observation import EXPANDED_ROI
-from module.campaign.vision.perception import expanded_minimap_masks, project_centers
+from module.campaign.vision.perception import (CHAPTER_40_MAP_SHA256, chapter_40_north_ramp,
+                                             expanded_minimap_masks, project_centers)
 from module.campaign.vision.surface_motion import project
 from module.campaign.window import CampaignWindow, WindowChanged
 from module.campaign.scene_session import CampaignBattleActions, CampaignInput
@@ -68,6 +69,7 @@ PAN_PIXELS = 140.
 PAN_SETTLE_SECONDS = 1.0
 # 展开定位首次失败后仅补一次小幅地图平移，避免在相同视野上反复更换侦察目标。
 EXPANDED_RETRY_PIXELS = 60.
+CHAPTER_40_RAMP_RETRY_PIXELS = 140.
 # 战斗接管的固定点击落点（客户区像素）：准备弹窗的两个按钮、弹窗右上角关闭和 AUTO 开关；
 # 结算继续落点由当前帧 END_FIGHTING 提示定位，不使用画面中心代替。
 # 战败的两个点（重新挑战／返回）由执行层按重试次数选用，常量放这里是为了所有落点在一处。
@@ -1263,9 +1265,12 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
         self.identity(field)
         snapshot = self.observe_frame(field, **options)
         if retry_localization and expanded and snapshot.get('localization') != 'accepted':
-            logger.info(f'展开地图定位未通过：小幅平移 {EXPANDED_RETRY_PIXELS:.0f} 客户区像素后重试（1/1）。')
+            ramp = (known_squad is not None and self.localizer.matcher.digest == CHAPTER_40_MAP_SHA256
+                    and chapter_40_north_ramp(known_squad))
+            horizontal = CHAPTER_40_RAMP_RETRY_PIXELS if ramp else EXPANDED_RETRY_PIXELS
+            logger.info(f'展开地图定位未通过：小幅平移 {horizontal:.0f} 客户区像素后重试（1/1）。')
             self.win.capture()
-            self.pan_expanded((1., 0.), distance=EXPANDED_RETRY_PIXELS)
+            self.pan_expanded((1., 0.), distance=horizontal)
             field = self.win.client()
             self.identity(field)
             snapshot = self.observe_frame(field, **options)
@@ -1542,11 +1547,16 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
         面板道路占比低于 FRONTIER_BLUE_MAX 说明视口已出已探索区域，平移重试无益，立即返回。
         截图、窗口、取消和输入异常不捕获；不在异常后补发地图收起动作。
         """
+        stationary = self.stationary_squad()
+        ramp = (tag == 'scan_00' and stationary is not None
+                and self.localizer.matcher.digest == CHAPTER_40_MAP_SHA256
+                and chapter_40_north_ramp(stationary))
+        horizontal = CHAPTER_40_RAMP_RETRY_PIXELS if ramp else EXPANDED_RETRY_PIXELS
         self.scout_failure = None
         for attempt in range(2):
             if attempt:
                 self.win.capture()
-                self.pan_expanded((1., 0.), distance=EXPANDED_RETRY_PIXELS)
+                self.pan_expanded((1., 0.), distance=horizontal)
             panel = self.win.capture()
             blue = float(np.mean(terrain(panel)))
             try:
@@ -1570,7 +1580,7 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
                 return None
             if not attempt:
                 logger.info(f'侦察定位未通过：{reason}；小幅平移 '
-                            f'{EXPANDED_RETRY_PIXELS:.0f} 客户区像素后重试（1/1）。')
+                            f'{horizontal:.0f} 客户区像素后重试（1/1）。')
         return None
 
     def scout_drag(self, panel, report, point):
