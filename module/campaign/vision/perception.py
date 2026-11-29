@@ -362,6 +362,8 @@ def review_chapter_40_viewport(matcher, image, known_squad, original):
     """
     if matcher.digest != CHAPTER_40_MAP_SHA256 or original['status'] != 'needs_review':
         return original
+    if chapter_40_bridge_position(known_squad):
+        return review_chapter_40_bridge_compact(matcher, image, known_squad, original)
     x, y = known_squad
     west_ramp = chapter_40_west_ramp(known_squad)
     if west_ramp:
@@ -428,14 +430,24 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     west_ramp = 350. <= x <= 414. and 441. <= y <= 539.
     west_junction = 338. <= x <= 368. and 539. < y <= 588.
     upper_elevator_exit = 892. <= x <= 970. and 306. <= y <= 403.
-    if upper_elevator_exit:
+    east_bridge = 1025. <= x <= 1074. and 360. <= y <= 423.
+    if east_bridge:
+        spread_limit = 34. if y >= 400. else 20.
+    elif upper_elevator_exit:
         spread_limit = 22.
     else:
         spread_limit = 112. if west_junction else (48. if west_ramp else (30. if elevator_exit else 10.))
     if full['parameter_spread_px'] > spread_limit:
         return full
     alternate_windows = None
-    if upper_elevator_exit:
+    if east_bridge:
+        # 40-28 战后的桥头，圆环左上与右侧分岔须同时对齐。
+        iou_floor, margin_floor = .60, .125
+        if y >= 400.:
+            windows = (((260, 160, 395, 302), .83), ((280, 160, 415, 303), .83))
+        else:
+            windows = (((260, 160, 395, 296), .89), ((280, 160, 415, 296), .84))
+    elif upper_elevator_exit:
         # 40-25 电梯出口附近的上层道路和全图边缘形状不同，分别复核出口横路与左侧折角。
         iou_floor, margin_floor = .65, .19
         if player[0] < 252.:
@@ -498,7 +510,8 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
                                           full, alternate_windows, probes)
     if west_junction and np.linalg.norm(np.subtract(result['position'], full['position'])) > 24.:
         return full
-    if result is full and upper_elevator_exit and 955. <= x and np.array_equal(player, [243., 231.]):
+    ring_view_region = east_bridge or (upper_elevator_exit and 955. <= x)
+    if result is full and ring_view_region and np.array_equal(player, [243., 231.]):
         return review_chapter_40_exit_ring_view(matcher, panel, player, full)
     return full if result is full else dict(result, chapter_40_expanded_registration=True)
 
@@ -590,6 +603,61 @@ def expanded_minimap_masks(panel, require_player=True, locate_player=True):
     return road, valid, player
 
 
+def chapter_40_bridge_position(position):
+    """判断已确认的小队位置是否落在 40-28 后的东侧桥头。"""
+    x, y = position
+    return 1039. <= x <= 1077. and 375. <= y <= 420.
+
+
+def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
+    """用实测圆环和已确认的小队位置消除东侧桥头紧凑地图的相似道路歧义。"""
+    try:
+        panel, road, valid, ring = minimap_masks(image)
+        windows = (((90, 40, 200, 111), .84), ((80, 50, 150, 140), .83),
+                   ((80, 50, 210, 120), .83))
+        probes = (ring + [[0, 0], [-12, -12], [12, -12], [-12, 12], [12, 12]]).tolist()
+        result = match_chapter_40_windows(matcher, panel, road, valid, ring, known_squad,
+                                          original, windows, probes)
+    except (ValueError, cv2.error):
+        return original
+    if result is original or not np.linalg.norm(np.subtract(result['position'], known_squad)) <= 12.:
+        return original
+    return dict(result, chapter_40_ring_viewport=True)
+
+
+def match_chapter_40_bridge_neighborhood(matcher, panel, road, valid, player, expected_position):
+    """只凭未移动的小队坐标与同帧两片道路复核东侧桥头附近的视野。"""
+    if matcher.digest != CHAPTER_40_MAP_SHA256 or not chapter_40_bridge_position(expected_position):
+        return None
+    center_x, center_y = map(int, np.rint(player))
+    height, width = panel.shape[:2]
+    # 朝桥头目标平移时，圆环下移且上面同时出现另一层路面，窄窗之间仍可互证。
+    shifted_view = 223 <= center_x <= 260 and 269 <= center_y <= 283
+    if shifted_view:
+        spans = ((46, 102, 89, 34, .75), (52, 112, 90, 35, .75))
+    else:
+        spans = ((46, 102, 89, 34, .85), (52, 112, 90, 35, .85), (50, 110, 75, 36, .87))
+    windows = []
+    for left_span, top_span, right_span, bottom_span, minimum in spans:
+        bounds = (max(4, center_x - left_span), max(4, center_y - top_span),
+                  min(width - 4, center_x + right_span), min(height - 4, center_y + bottom_span))
+        left, top, right, bottom = bounds
+        if left <= 243 < right and top <= 231 < bottom:
+            windows.append((bounds, minimum))
+    if len(windows) < 2:
+        return None
+    fallback = {'coarse_margin': 0.}
+    probes = (player + [[0, 0], [-28, -24], [28, -24], [-28, 24], [28, 24]]).tolist()
+    result = match_chapter_40_windows(matcher, panel, road, valid, player, expected_position,
+                                      fallback, windows, probes)
+    if result is fallback:
+        return None
+    distance = float(np.linalg.norm(np.subtract(result['position'], expected_position)))
+    if not distance <= (12. if shifted_view else 10.):
+        return None
+    return dict(result, anchor_error=distance, neighborhood_cross_checked=True)
+
+
 def match_squad_neighborhood(matcher, panel, expected_position, *, tight=False, window=None):
     """将低重合度的展开图限制在新测小队圆环附近重配准，返回该范围内的证据。
 
@@ -598,6 +666,10 @@ def match_squad_neighborhood(matcher, panel, expected_position, *, tight=False, 
     """
     try:
         road, valid, player = expanded_minimap_masks(panel)
+        if not tight and window is None:
+            bridge = match_chapter_40_bridge_neighborhood(matcher, panel, road, valid, player, expected_position)
+            if bridge is not None:
+                return bridge
         center_x, center_y = map(int, np.rint(player))
         height, width = panel.shape[:2]
         if window is None:
