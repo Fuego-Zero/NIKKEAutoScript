@@ -362,7 +362,7 @@ def review_chapter_40_viewport(matcher, image, known_squad, original):
     """
     if matcher.digest != CHAPTER_40_MAP_SHA256 or original['status'] != 'needs_review':
         return original
-    if chapter_40_bridge_position(known_squad):
+    if chapter_40_bridge_position(known_squad) or chapter_40_north_bend(known_squad):
         return review_chapter_40_bridge_compact(matcher, image, known_squad, original)
     x, y = known_squad
     west_ramp = chapter_40_west_ramp(known_squad)
@@ -434,6 +434,11 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     if (1087. <= x <= 1097. and 366. <= y <= 379. and .60 <= full['road_iou'] < ACCEPT_ROAD_IOU
             and full['coarse_margin'] >= .125 and full['parameter_spread_px'] <= 66.):
         result = review_chapter_40_north_approach(matcher, panel, road, valid, player, full, probes)
+        if result is not full:
+            return result
+    if (1080. <= x <= 1092. and 327. <= y <= 340. and .607 <= full['road_iou'] < ACCEPT_ROAD_IOU
+            and full['coarse_margin'] >= .085 and full['parameter_spread_px'] <= 64.):
+        result = review_chapter_40_north_approach(matcher, panel, road, valid, player, full, probes, past_bend=True)
         if result is not full:
             return result
     if (chapter_40_bridge_landing(full['position']) and .59 <= full['road_iou'] < ACCEPT_ROAD_IOU
@@ -539,16 +544,21 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     return full if result is full else dict(result, chapter_40_expanded_registration=True)
 
 
-def review_chapter_40_north_approach(matcher, panel, road, valid, player, full, probes):
-    """复核 40-30 战后通往北侧平台的弯道。
+def review_chapter_40_north_approach(matcher, panel, road, valid, player, full, probes, *, past_bend=False):
+    """复核 40-30 和 40-29 战后通往北侧平台的弯道。
 
     全图候选仍用于限定区域，两片道路各自从全图搜索。只有小队圆环及周围投影同时吻合才采用，
     覆盖限制在主窗口内，避免相邻层道路影响路线。
     """
-    windows = ((247, 148, 386, 296), (234, 155, 378, 297))
+    if past_bend:
+        windows = (((234, 155, 378, 297), .835), ((247, 148, 386, 296), .825))
+        in_region = chapter_40_north_bend
+    else:
+        windows = (((247, 148, 386, 296), .85), ((234, 155, 378, 297), .85))
+        in_region = chapter_40_north_approach
     fresh = MapMatcher(matcher.package)
     matches = []
-    for left, top, right, bottom in windows:
+    for (left, top, right, bottom), minimum in windows:
         if any(not (left <= px < right and top <= py < bottom) for px, py in probes):
             return full
         window = np.s_[top:bottom, left:right]
@@ -561,7 +571,7 @@ def review_chapter_40_north_approach(matcher, panel, road, valid, player, full, 
             points = project_centers(probes, result['roi_to_map'])
         except (ValueError, cv2.error):
             return full
-        if (not chapter_40_north_approach(result['position']) or result['road_iou'] < .85
+        if (not in_region(result['position']) or result['road_iou'] < minimum
                 or result['coarse_margin'] < .018 or result['parameter_spread_px'] > 22.):
             return full
         matches.append((result, points))
@@ -569,7 +579,7 @@ def review_chapter_40_north_approach(matcher, panel, road, valid, player, full, 
     if (np.max(np.linalg.norm(np.subtract(first, second), axis=1)) > 8.
             or np.linalg.norm(np.subtract(primary['position'], full['position'])) > 40.):
         return full
-    return dict(primary, status='accepted', coverage_bounds=list(windows[0]),
+    return dict(primary, status='accepted', coverage_bounds=list(windows[0][0]),
                 coarse_margin=full['coarse_margin'], chapter_40_expanded_registration=True)
 
 
@@ -684,18 +694,33 @@ def chapter_40_north_approach(position):
     return 1057. <= x <= 1066. and 348. <= y <= 360.
 
 
+def chapter_40_north_bend(position):
+    """40-29 战后小队所在的北侧弯道出口，采用章节底图坐标。"""
+    x, y = position
+    return 1064. <= x <= 1074. and 323. <= y <= 335.
+
+
 def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
-    """用实测圆环和已确认的小队位置消除东侧桥头紧凑地图的相似道路歧义。"""
+    """用当前圆环和未移动的小队坐标复核东侧紧凑地图中的相似道路。"""
+    past_bend = chapter_40_north_bend(known_squad)
     try:
         panel, road, valid, ring = minimap_masks(image)
-        windows = (((90, 40, 200, 111), .84), ((80, 50, 150, 140), .83),
-                   ((80, 50, 210, 120), .83))
+        if past_bend:
+            if not (101. <= ring[0] <= 116. and 87. <= ring[1] <= 101.):
+                return original
+            # 北侧出口视野左上是连接路，右侧包含相似平行路，限制配准范围。
+            windows = (((52, 44, 147, 129), .765), ((57, 42, 152, 131), .745),
+                       ((65, 38, 158, 136), .735))
+        else:
+            windows = (((90, 40, 200, 111), .84), ((80, 50, 150, 140), .83),
+                       ((80, 50, 210, 120), .83))
         probes = (ring + [[0, 0], [-12, -12], [12, -12], [-12, 12], [12, 12]]).tolist()
         result = match_chapter_40_windows(matcher, panel, road, valid, ring, known_squad,
                                           original, windows, probes)
     except (ValueError, cv2.error):
         return original
-    if result is original or not np.linalg.norm(np.subtract(result['position'], known_squad)) <= 12.:
+    distance_limit = 9. if past_bend else 12.
+    if result is original or not np.linalg.norm(np.subtract(result['position'], known_squad)) <= distance_limit:
         return original
     return dict(result, chapter_40_ring_viewport=True)
 
@@ -704,8 +729,9 @@ def match_chapter_40_bridge_neighborhood(matcher, panel, road, valid, player, ex
     """只凭未移动的小队坐标与同帧两片道路复核东侧桥头附近的视野。"""
     at_exit = chapter_40_bridge_exit(expected_position)
     north_approach = chapter_40_north_approach(expected_position)
+    past_bend = chapter_40_north_bend(expected_position)
     if (matcher.digest != CHAPTER_40_MAP_SHA256
-            or not (chapter_40_bridge_position(expected_position) or at_exit or north_approach)):
+            or not (chapter_40_bridge_position(expected_position) or at_exit or north_approach or past_bend)):
         return None
     center_x, center_y = map(int, np.rint(player))
     height, width = panel.shape[:2]
@@ -715,14 +741,22 @@ def match_chapter_40_bridge_neighborhood(matcher, panel, road, valid, player, ex
                     and 238 <= center_x <= 254 and 252 <= center_y <= 267)
     exit_pan = at_exit and 248 <= center_x <= 272 and 326 <= center_y <= 346
     long_exit_pan = at_exit and 242 <= center_x <= 271 and 380 <= center_y <= 404
-    north_view = north_approach and 237 <= center_x <= 254 and 245 <= center_y <= 262
+    north_view = (north_approach or past_bend) and 237 <= center_x <= 254 and 245 <= center_y <= 262
     north_pan = north_approach and 222 <= center_x <= 243 and 297 <= center_y <= 324
-    if ((at_exit and not (landing_view or exit_pan or long_exit_pan))
-            or (north_approach and not (north_view or north_pan))):
+    bend_pan = past_bend and 242 <= center_x <= 265 and 264 <= center_y <= 290
+    if (at_exit and not (landing_view or exit_pan or long_exit_pan)
+            or (north_approach or past_bend) and not (north_view or north_pan or bend_pan)):
         return None
-    if north_pan:
+    if bend_pan:
+        # 出弯向左上平移时，复核同帧圆环及面板中心的连接道路。
+        windows = (((167, 207, 320, 337), .92), ((178, 195, 320, 337), .905))
+    elif north_pan:
         # 北向平移后，圆环与前方路口必须同时落在复核覆盖内。
         windows = (((147, 211, 289, 352), .91), ((136, 209, 292, 351), .90))
+    elif north_view and past_bend:
+        # 弯道出口在展开首屏中与前一位置的道路轮廓不同，复核圆环两侧。
+        windows = (((158, 166, 305, 312), .857), ((146, 159, 306, 309), .84),
+                   ((162, 155, 303, 296), .843))
     elif north_view:
         # 弯道收图后重开，圆环靠近视口中心，优先复核其左上连接路段。
         windows = (((162, 155, 303, 296), .87), ((151, 153, 307, 295), .855),
@@ -753,7 +787,7 @@ def match_chapter_40_bridge_neighborhood(matcher, panel, road, valid, player, ex
         return None
     fallback = {'coarse_margin': 0.}
     probes = (player + [[0, 0], [-28, -24], [28, -24], [-28, 24], [28, 24]]).tolist()
-    if exit_pan or long_exit_pan or north_approach:
+    if exit_pan or long_exit_pan or north_view or north_pan or bend_pan:
         probes.append([243., 231.])
     result = match_chapter_40_windows(matcher, panel, road, valid, player, expected_position,
                                       fallback, windows, probes)

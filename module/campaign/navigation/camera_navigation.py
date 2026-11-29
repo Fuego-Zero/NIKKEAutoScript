@@ -216,7 +216,8 @@ def observe_camera(session, squad_position, *, known_squad=False):
     matcher = getattr(session.localizer, 'matcher', None)
     if (getattr(matcher, 'digest', None) == perception.CHAPTER_40_MAP_SHA256
             and (perception.chapter_40_bridge_exit(squad_position)
-                 or perception.chapter_40_north_approach(squad_position))
+                 or perception.chapter_40_north_approach(squad_position)
+                 or perception.chapter_40_north_bend(squad_position))
             and hasattr(session, 'stationary_squad')):
         stationary = session.stationary_squad()
         if stationary is not None and np.linalg.norm(np.subtract(stationary, squad_position)) <= 12.:
