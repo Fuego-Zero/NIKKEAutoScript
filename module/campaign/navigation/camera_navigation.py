@@ -213,6 +213,12 @@ def observe_camera(session, squad_position, *, known_squad=False):
     session.index += 1
     tag = f'{getattr(session, "tag", "camera")}_{session.index:03}'
     options = {'locate_player': False} if known_squad else {}
+    matcher = getattr(session.localizer, 'matcher', None)
+    if (getattr(matcher, 'digest', None) == perception.CHAPTER_40_MAP_SHA256
+            and perception.chapter_40_bridge_exit(squad_position) and hasattr(session, 'stationary_squad')):
+        stationary = session.stationary_squad()
+        if stationary is not None and np.linalg.norm(np.subtract(stationary, squad_position)) <= 12.:
+            options['neighborhood_position'] = squad_position
     report = session.localizer.locate(image, tag, require_player=False, **options)
     if np.mean(goto.terrain(image) != goto.terrain(session.win.capture())) > .03:
         raise CameraRegistrationError('镜头定位期间画面仍在变化。')

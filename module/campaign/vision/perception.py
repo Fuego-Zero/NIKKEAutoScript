@@ -440,6 +440,15 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
                                           full, landing_windows, probes)
         if result is not full:
             return dict(result, chapter_40_expanded_registration=True)
+    if (chapter_40_bridge_exit(full['position']) and .585 <= full['road_iou'] < ACCEPT_ROAD_IOU
+            and full['coarse_margin'] >= .115 and full['parameter_spread_px'] <= 26.):
+        # 40-28B-2 战后圆环向岔路口偏移，缩小右侧配准范围以排除相邻道路。
+        exit_windows = (((249, 139, 378, 286), .86), ((240, 140, 375, 291), .86),
+                        ((239, 145, 377, 293), .85))
+        result = match_chapter_40_windows(matcher, panel, road, valid, player, full['position'],
+                                          full, exit_windows, probes)
+        if result is not full:
+            return dict(result, chapter_40_expanded_registration=True)
     east_bridge = 1025. <= x <= 1074. and 360. <= y <= 423.
     if east_bridge:
         spread_limit = 34. if y >= 400. else 20.
@@ -624,6 +633,12 @@ def chapter_40_bridge_landing(position):
     return 1068. <= x <= 1080. and 401. <= y <= 419.
 
 
+def chapter_40_bridge_exit(position):
+    """40-28B-2 战后小队所在的桥头出口。"""
+    x, y = position
+    return 1080. < x <= 1088. and 398. <= y <= 410.
+
+
 def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
     """用实测圆环和已确认的小队位置消除东侧桥头紧凑地图的相似道路歧义。"""
     try:
@@ -642,38 +657,54 @@ def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
 
 def match_chapter_40_bridge_neighborhood(matcher, panel, road, valid, player, expected_position):
     """只凭未移动的小队坐标与同帧两片道路复核东侧桥头附近的视野。"""
-    if matcher.digest != CHAPTER_40_MAP_SHA256 or not chapter_40_bridge_position(expected_position):
+    at_exit = chapter_40_bridge_exit(expected_position)
+    if (matcher.digest != CHAPTER_40_MAP_SHA256
+            or not (chapter_40_bridge_position(expected_position) or at_exit)):
         return None
     center_x, center_y = map(int, np.rint(player))
     height, width = panel.shape[:2]
     # 朝桥头目标平移时，圆环下移且上面同时出现另一层路面，窄窗之间仍可互证。
     shifted_view = 223 <= center_x <= 260 and 269 <= center_y <= 283
-    landing_view = (chapter_40_bridge_landing(expected_position)
+    landing_view = ((chapter_40_bridge_landing(expected_position) or at_exit)
                     and 238 <= center_x <= 254 and 252 <= center_y <= 267)
-    if landing_view:
-        # 40-28B-1 战后桥头回中，圆环左上方的横路和右侧转角均在当前画面中。
-        spans = ((74, 115, 57, 32, .88), (79, 125, 54, 31, .875))
-    elif shifted_view:
-        spans = ((46, 102, 89, 34, .75), (52, 112, 90, 35, .75))
+    exit_pan = at_exit and 248 <= center_x <= 272 and 326 <= center_y <= 346
+    long_exit_pan = at_exit and 242 <= center_x <= 271 and 380 <= center_y <= 404
+    if at_exit and not (landing_view or exit_pan or long_exit_pan):
+        return None
+    if long_exit_pan:
+        # 向北拖动更远时，仍须把面板中心和圆环保留在两个道路窗口内。
+        windows = (((180, 217, 300, 429), .90), ((164, 212, 302, 434), .89),
+                   ((180, 210, 324, 439), .887))
+    elif exit_pan:
+        # 平移朝下一个敌人时，面板中心与圆环之间的路段也须落在两处复核覆盖内。
+        windows = (((181, 215, 314, 371), .92), ((179, 207, 315, 374), .91))
     else:
-        spans = ((46, 102, 89, 34, .85), (52, 112, 90, 35, .85), (50, 110, 75, 36, .87))
-    windows = []
-    for left_span, top_span, right_span, bottom_span, minimum in spans:
-        bounds = (max(4, center_x - left_span), max(4, center_y - top_span),
-                  min(width - 4, center_x + right_span), min(height - 4, center_y + bottom_span))
-        left, top, right, bottom = bounds
-        if left <= 243 < right and top <= 231 < bottom:
-            windows.append((bounds, minimum))
+        if landing_view:
+            # 40-28B-1 战后桥头回中，圆环左上方的横路和右侧转角均在当前画面中。
+            spans = ((74, 115, 57, 32, .88), (79, 125, 54, 31, .875))
+        elif shifted_view:
+            spans = ((46, 102, 89, 34, .75), (52, 112, 90, 35, .75))
+        else:
+            spans = ((46, 102, 89, 34, .85), (52, 112, 90, 35, .85), (50, 110, 75, 36, .87))
+        windows = []
+        for left_span, top_span, right_span, bottom_span, minimum in spans:
+            bounds = (max(4, center_x - left_span), max(4, center_y - top_span),
+                      min(width - 4, center_x + right_span), min(height - 4, center_y + bottom_span))
+            left, top, right, bottom = bounds
+            if left <= 243 < right and top <= 231 < bottom:
+                windows.append((bounds, minimum))
     if len(windows) < 2:
         return None
     fallback = {'coarse_margin': 0.}
     probes = (player + [[0, 0], [-28, -24], [28, -24], [-28, 24], [28, 24]]).tolist()
+    if exit_pan or long_exit_pan:
+        probes.append([243., 231.])
     result = match_chapter_40_windows(matcher, panel, road, valid, player, expected_position,
                                       fallback, windows, probes)
     if result is fallback:
         return None
     distance = float(np.linalg.norm(np.subtract(result['position'], expected_position)))
-    if not distance <= (12. if shifted_view else 10.):
+    if not distance <= (12. if shifted_view or exit_pan or long_exit_pan else 10.):
         return None
     return dict(result, anchor_error=distance, neighborhood_cross_checked=True)
 
