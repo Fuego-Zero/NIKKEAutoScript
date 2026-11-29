@@ -619,6 +619,8 @@ def plan_world_move_compact(session, observation, target, max_pans=12, batch_lim
     ring_pan, ring_scale, ring_path = 0, scale_a, 0.
     ring_trusted = start['status'] == 'accepted'
     gain, responses, stalled, batch_pans = 1., [], 0, 0
+    west_ramp = (matcher.digest == perception.CHAPTER_40_MAP_SHA256
+                 and perception.chapter_40_west_ramp(squad_position))
     session.camera_pans = getattr(session, 'camera_pans', 0)
     for count in range(max_pans + 1):
         session.check()
@@ -785,8 +787,16 @@ def plan_world_move_compact(session, observation, target, max_pans=12, batch_lim
             session.emit(message=f'脚圈辅助跳过本帧：镜头定位 {label(CAMERA_TRACKING, source)}；{retained}')
         response = float(actual @ commanded_delta) / float(commanded_delta @ commanded_delta)
         session.emit(camera_tracking=source, camera_response=response, camera_batch_pans=batch_pans)
-        if .2 <= response <= 3.:
-            responses.append(response)
+        # 西侧斜坡上的短拖实际可只移动 6 至 9 个地图像素。全局和帧间对齐都确认镜头
+        # 朝目标前进时，再按保守增益继续拖动，保留现有重叠限制和落点校验。
+        slow_ramp_pan = (west_ramp and .08 <= response < .2 and source == 'accepted'
+                         and chained is not None and match['iou'] >= .85
+                         and np.linalg.norm(project(chained, goto.GAZE) - new_viewport) <= 8.
+                         and np.linalg.norm(target - viewport) - np.linalg.norm(target - new_viewport) >= 3.)
+        if slow_ramp_pan:
+            session.emit(camera_slow_ramp_pan=True, camera_slow_response=round(response, 3))
+        if .2 <= response <= 3. or slow_ramp_pan:
+            responses.append(max(.25, response) if slow_ramp_pan else response)
             gain = float(np.median(responses[-3:]))
             # 记到会话上：下一次规划一开始还没拖动就要用落点换算，那时拿不到本批的实测比例。
             session.camera_gain = gain

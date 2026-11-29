@@ -21,7 +21,8 @@ from module.campaign.vision.offscreen import squad_offscreen
 from module.campaign.vision.perception import (compact_road_masks, expanded_minimap_masks, marker_candidates,
                                              match_squad_neighborhood, minimap_masks, project_centers, refine_ring,
                                              enemy_marker_conflicts, review_chapter_40_south,
-                                             review_chapter_40_expanded, review_chapter_40_viewport)
+                                             review_chapter_40_expanded, review_chapter_40_viewport,
+                                             review_chapter_40_west_ramp_view)
 from module.logger import logger
 
 
@@ -242,6 +243,8 @@ class CampaignObserver:
                 result = review_chapter_40_south(self.matcher, panel, road, valid, player, result)
             elif compact_image is not None:
                 result = review_chapter_40_viewport(self.matcher, compact_image, known_squad, result)
+                result = review_chapter_40_west_ramp_view(self.matcher, panel, road, valid, player,
+                                                          known_squad, result)
         if chapter == 40 and snapshot['minimap']['mode'] == 'expanded' and expected_position is None:
             result = review_chapter_40_expanded(self.matcher, panel, road, valid, player, result)
         anchor = expected_position if known_squad is None else known_squad
@@ -256,7 +259,8 @@ class CampaignObserver:
         snapshot['localization_diagnostics'] = {
             name: result[name] for name in ('road_iou', 'coarse_margin', 'parameter_spread_px', 'anchor_error')
             if name in result}
-        for name in ('chapter_40_south_registration', 'chapter_40_ring_viewport', 'chapter_40_expanded_registration'):
+        for name in ('chapter_40_south_registration', 'chapter_40_ring_viewport',
+                     'chapter_40_expanded_registration', 'chapter_40_west_ramp_registration'):
             if result.get(name):
                 snapshot['localization_diagnostics'][name] = True
         if result['status'] != 'accepted':

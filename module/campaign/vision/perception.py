@@ -14,6 +14,11 @@ from module.campaign.vision.matching import ACCEPT_ROAD_IOU, MapMatcher
 
 CHAPTER_40_MAP_SHA256 = '1d9d06b2786a9108940dff36ec3c96e09fc3dc69833653b8e197f2e50ce108fe'
 CHAPTER_40_CORRIDOR_BOUNDS = (548., 642., 655., 704.)
+CHAPTER_40_WEST_RAMP_WINDOWS = (
+    ((25, 18, 181, 190), .74),
+    ((39, 8, 156, 190), .79),
+    ((48, 17, 172, 184), .78),
+)
 
 
 def crop_candidate(image, detection, margin=4):
@@ -250,6 +255,12 @@ def chapter_40_corridor(position):
     return left <= x <= right and top <= y <= bottom
 
 
+def chapter_40_west_ramp(position):
+    """判断配准候选是否位于 40-20 后的西侧斜坡，坐标为底图像素。"""
+    x, y = position
+    return 344. <= x <= 410. and 472. <= y <= 548.
+
+
 def review_chapter_40_south(matcher, panel, road, valid, player, full):
     """在第 40 章南侧弯道，用两个窗口复核紧凑地图的圆环配准。
 
@@ -267,9 +278,15 @@ def review_chapter_40_south(matcher, panel, road, valid, player, full):
     if full['status'] != 'needs_review' or full['search_scope'] != 'full':
         return full
     corridor = chapter_40_corridor((x, y))
-    if not corridor and not (500. <= x <= 540. and 705. <= y <= 748.):
+    west_ramp = chapter_40_west_ramp((x, y))
+    if west_ramp:
+        iou_floor, margin_floor, spread_limit = .65, .11, 16.
+    elif corridor:
+        iou_floor, margin_floor, spread_limit = .64, .10, 13.
+    elif 500. <= x <= 540. and 705. <= y <= 748.:
+        iou_floor, margin_floor, spread_limit = .68, .13, 9.
+    else:
         return full
-    iou_floor, margin_floor, spread_limit = (.64, .10, 13.) if corridor else (.68, .13, 9.)
     if (not iou_floor <= full['road_iou'] < ACCEPT_ROAD_IOU
             or full['coarse_margin'] < margin_floor or full['parameter_spread_px'] > spread_limit):
         return full
@@ -280,7 +297,10 @@ def match_chapter_40_compact_windows(matcher, panel, road, valid, player, anchor
     """用南侧弯道的两份紧凑道路证据验证同帧小队附近的矩阵。"""
     probes = (player + [[0, 0], [-12, -12], [12, -12], [-12, 12], [12, 12]]).tolist()
     corridor = chapter_40_corridor(anchor)
-    if corridor:
+    west_ramp = chapter_40_west_ramp(anchor)
+    if west_ramp:
+        windows = CHAPTER_40_WEST_RAMP_WINDOWS
+    elif corridor:
         # 战后画面靠近平台，右侧弯道比画面左缘的平行道路提供更一致的几何证据。
         windows = (((31, 43, 215, 169), .73), ((54, 42, 194, 161), .75), ((58, 61, 215, 163), .78))
     else:
@@ -288,7 +308,10 @@ def match_chapter_40_compact_windows(matcher, panel, road, valid, player, anchor
     result = match_chapter_40_windows(matcher, panel, road, valid, player, anchor, fallback, windows, probes)
     if result is fallback:
         return fallback
-    key = 'chapter_40_corridor_registration' if corridor else 'chapter_40_south_registration'
+    if west_ramp:
+        key = 'chapter_40_west_ramp_registration'
+    else:
+        key = 'chapter_40_corridor_registration' if corridor else 'chapter_40_south_registration'
     result[key] = True
     return result
 
@@ -339,16 +362,26 @@ def review_chapter_40_viewport(matcher, image, known_squad, original):
     if matcher.digest != CHAPTER_40_MAP_SHA256 or original['status'] != 'needs_review':
         return original
     x, y = known_squad
-    corridor = chapter_40_corridor(known_squad)
-    if not corridor and not (500. <= x <= 540. and 705. <= y <= 748.):
+    west_ramp = chapter_40_west_ramp(known_squad)
+    if west_ramp:
+        iou_floor, margin_floor, spread_limit = .63, .11, 16.
+    elif chapter_40_corridor(known_squad):
+        iou_floor, margin_floor, spread_limit = .63, .10, 13.
+    elif 500. <= x <= 540. and 705. <= y <= 748.:
+        iou_floor, margin_floor, spread_limit = .66, .12, 10.
+    else:
         return original
-    iou_floor, margin_floor, spread_limit = (.63, .10, 13.) if corridor else (.66, .12, 10.)
     if (original['road_iou'] < iou_floor or original['coarse_margin'] < margin_floor
-            or original['parameter_spread_px'] > spread_limit
-            or np.linalg.norm(np.subtract(original['position'], known_squad)) > 34.):
+            or original['parameter_spread_px'] > spread_limit):
+        return original
+    if not west_ramp and np.linalg.norm(np.subtract(original['position'], known_squad)) > 34.:
         return original
     try:
         panel, road, valid, ring = minimap_masks(image)
+        if west_ramp:
+            projected_ring = project_centers([ring], original['roi_to_map'])[0]
+            if not np.linalg.norm(np.subtract(projected_ring, known_squad)) <= 20.:
+                return original
         result = match_chapter_40_compact_windows(matcher, panel, road, valid, ring, known_squad, original)
         if result is original or np.linalg.norm(np.subtract(result['position'], known_squad)) > 10.:
             # 逐帧复核另一个可靠种子，防止窄搜索区边界排除弯道切线上的正确位置。
@@ -359,6 +392,24 @@ def review_chapter_40_viewport(matcher, image, known_squad, original):
     if result['status'] != 'accepted' or np.linalg.norm(np.subtract(result['position'], known_squad)) > 10.:
         return original
     return dict(result, chapter_40_ring_viewport=True)
+
+def review_chapter_40_west_ramp_view(matcher, panel, road, valid, center, known_squad, original):
+    """小队未移动时，用斜坡前方的两片道路验证当前视野，继续用调用方的小队位置。"""
+    if (matcher.digest != CHAPTER_40_MAP_SHA256 or panel.shape[:2] != (211, 218)
+            or original['status'] != 'needs_review' or original['search_scope'] != 'full'
+            or not chapter_40_west_ramp(known_squad)):
+        return original
+    x, y = original['position']
+    if (not 345. <= x <= 406. or not 520. <= y <= 630.
+            or original['road_iou'] < .66 or original['coarse_margin'] < .11
+            or original['parameter_spread_px'] > 12.):
+        return original
+    # 摄像头向主线脚圈平移后，圆环会消失。复核点覆盖可见敌人所在的视野下半部。
+    probes = (center + [[0, 0], [-40, -35], [40, -35], [-40, 55], [40, 55]]).tolist()
+    result = match_chapter_40_windows(matcher, panel, road, valid, center, original['position'],
+                                      original, CHAPTER_40_WEST_RAMP_WINDOWS, probes)
+    return original if result is original else dict(result, chapter_40_west_ramp_registration=True)
+
 
 def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     """在第 40 章南侧弯道复核展开面板的中央道路，供镜头和小队定位使用。
@@ -373,9 +424,14 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     if (895. <= x <= 988. and 471. <= y <= 575.) or (995. <= x <= 1138. and 510. <= y <= 568.):
         return review_chapter_40_platform(matcher, panel, road, valid, player, full, expanded=True)
     elevator_exit = 587. <= x <= 646. and 335. <= y <= 437.
-    if full['parameter_spread_px'] > (30. if elevator_exit else 10.):
+    west_ramp = 350. <= x <= 414. and 441. <= y <= 539.
+    spread_limit = 48. if west_ramp else (30. if elevator_exit else 10.)
+    if full['parameter_spread_px'] > spread_limit:
         return full
-    if elevator_exit:
+    if west_ramp:
+        iou_floor, margin_floor = .63, .15
+        windows = (((115, 66, 339, 392), .735), ((147, 65, 363, 365), .72), ((146, 90, 328, 382), .765))
+    elif elevator_exit:
         # 上层细长平台只用同一小队桥段的两份道路轮廓，避开与下层重合的面板边缘。
         iou_floor, margin_floor = .60, .16
         windows = (((119, 103, 311, 446), .75), ((117, 143, 370, 446), .73), ((104, 93, 339, 447), .74))
