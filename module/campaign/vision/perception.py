@@ -258,7 +258,8 @@ def chapter_40_corridor(position):
 def chapter_40_west_ramp(position):
     """判断配准候选是否位于 40-20 后的西侧斜坡，坐标为底图像素。"""
     x, y = position
-    return 344. <= x <= 410. and 472. <= y <= 548.
+    return ((344. <= x <= 410. and 472. <= y <= 548.)
+            or (337. <= x <= 377. and 548. < y <= 583.))
 
 
 def review_chapter_40_south(matcher, panel, road, valid, player, full):
@@ -425,11 +426,12 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
         return review_chapter_40_platform(matcher, panel, road, valid, player, full, expanded=True)
     elevator_exit = 587. <= x <= 646. and 335. <= y <= 437.
     west_ramp = 350. <= x <= 414. and 441. <= y <= 539.
-    spread_limit = 48. if west_ramp else (30. if elevator_exit else 10.)
+    west_junction = 338. <= x <= 368. and 539. < y <= 588.
+    spread_limit = 112. if west_junction else (48. if west_ramp else (30. if elevator_exit else 10.))
     if full['parameter_spread_px'] > spread_limit:
         return full
-    if west_ramp:
-        iou_floor, margin_floor = .63, .15
+    if west_ramp or west_junction:
+        iou_floor, margin_floor = .63, .17 if west_junction else .15
         windows = (((115, 66, 339, 392), .735), ((147, 65, 363, 365), .72), ((146, 90, 328, 382), .765))
     elif elevator_exit:
         # 上层细长平台只用同一小队桥段的两份道路轮廓，避开与下层重合的面板边缘。
@@ -449,7 +451,11 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     if not iou_floor <= full['road_iou'] < ACCEPT_ROAD_IOU or full['coarse_margin'] < margin_floor:
         return full
     probes = (player + [[0, 0], [-28, -24], [28, -24], [-28, 24], [28, 24]]).tolist()
-    result = match_chapter_40_windows(matcher, panel, road, valid, player, full['position'], full, windows, probes)
+    # 战后路口的粗搜尺度差异较大，两个窗口都须从全图独立找位，再核对与粗搜位置的距离。
+    anchor = None if west_junction else full['position']
+    result = match_chapter_40_windows(matcher, panel, road, valid, player, anchor, full, windows, probes)
+    if west_junction and np.linalg.norm(np.subtract(result['position'], full['position'])) > 24.:
+        return full
     return full if result is full else dict(result, chapter_40_expanded_registration=True)
 
 
