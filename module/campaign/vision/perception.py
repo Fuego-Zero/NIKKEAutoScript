@@ -427,10 +427,33 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     elevator_exit = 587. <= x <= 646. and 335. <= y <= 437.
     west_ramp = 350. <= x <= 414. and 441. <= y <= 539.
     west_junction = 338. <= x <= 368. and 539. < y <= 588.
-    spread_limit = 112. if west_junction else (48. if west_ramp else (30. if elevator_exit else 10.))
+    upper_elevator_exit = 892. <= x <= 955. and 306. <= y <= 396.
+    if upper_elevator_exit:
+        spread_limit = 22.
+    else:
+        spread_limit = 112. if west_junction else (48. if west_ramp else (30. if elevator_exit else 10.))
     if full['parameter_spread_px'] > spread_limit:
         return full
-    if west_ramp or west_junction:
+    if upper_elevator_exit:
+        # 40-25 电梯出口附近的上层道路和全图边缘形状不同，分别复核出口横路与左侧折角。
+        iou_floor, margin_floor = .66, .19
+        if player[0] < 225.:
+            right = int(np.ceil(player[0])) + 31
+            bottom = int(np.ceil(player[1])) + 29
+            windows = (((60, 100, right, min(462, bottom)), .78),
+                       ((22, 80, right + 8, min(462, bottom + 6)), .76),
+                       ((92, 95, right, min(462, bottom + 4)), .77))
+        elif player[0] < 252.:
+            windows = (((160, 180, 435, 329), .77), ((80, 100, 283, 322), .79),
+                       ((60, 100, 298, 319), .77))
+        elif 315. <= player[0]:
+            right = min(486, int(player[0]) + 34)
+            windows = (((60, 100, right, 322), .77),
+                       ((180, 100, min(486, right + 6), 325), .77))
+        else:
+            windows = (((180, 180, 455, 326), .77), ((60, 100, 298, 319), .77),
+                       ((160, 180, 435, 329), .77))
+    elif west_ramp or west_junction:
         iou_floor, margin_floor = .63, .17 if west_junction else .15
         windows = (((115, 66, 339, 392), .735), ((147, 65, 363, 365), .72), ((146, 90, 328, 382), .765))
     elif elevator_exit:
