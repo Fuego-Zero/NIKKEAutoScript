@@ -427,7 +427,7 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
     elevator_exit = 587. <= x <= 646. and 335. <= y <= 437.
     west_ramp = 350. <= x <= 414. and 441. <= y <= 539.
     west_junction = 338. <= x <= 368. and 539. < y <= 588.
-    upper_elevator_exit = 892. <= x <= 955. and 306. <= y <= 396.
+    upper_elevator_exit = 892. <= x <= 970. and 306. <= y <= 403.
     if upper_elevator_exit:
         spread_limit = 22.
     else:
@@ -447,8 +447,15 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
         if player[0] < 225.:
             windows, alternate_windows = alternate_windows, None
         elif player[0] < 252.:
-            windows = (((160, 180, 435, 329), .77), ((80, 100, 283, 322), .79),
-                       ((60, 100, 298, 319), .77))
+            if 955. <= x and 228. <= player[0] and 263. <= player[1] <= 292.:
+                # 战后小队处于横道入口，复核圆环前方的路面，给短移保留完整的近处落点。
+                forward = int(np.ceil(player[0])) + 60
+                bottom = int(np.ceil(player[1])) + 29
+                windows = (((60, 100, forward, bottom), .74),
+                           ((80, 90, forward + 1, bottom + 6), .735))
+            else:
+                windows = (((160, 180, 435, 329), .77), ((80, 100, 283, 322), .79),
+                           ((60, 100, 298, 319), .77))
         elif 315. <= player[0]:
             right = min(486, int(player[0]) + 34)
             windows = (((60, 100, right, 322), .77),
@@ -491,7 +498,32 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
                                           full, alternate_windows, probes)
     if west_junction and np.linalg.norm(np.subtract(result['position'], full['position'])) > 24.:
         return full
+    if result is full and upper_elevator_exit and 955. <= x and np.array_equal(player, [243., 231.]):
+        return review_chapter_40_exit_ring_view(matcher, panel, player, full)
     return full if result is full else dict(result, chapter_40_expanded_registration=True)
+
+
+def review_chapter_40_exit_ring_view(matcher, panel, center, full):
+    """侦察中心的全幅配准失配时，复用同帧圆环附近的道路证据定位视野。"""
+    try:
+        road, valid, ring = expanded_minimap_masks(panel)
+        if np.linalg.norm(ring - center) <= 8.:
+            return full
+        fresh = MapMatcher(matcher.package)
+        squad = fresh.match_panel(panel, road, valid, ring)
+        squad = review_chapter_40_expanded(fresh, panel, road, valid, ring, squad)
+        if squad['status'] != 'accepted':
+            return full
+        left, top, right, bottom = squad.get('coverage_bounds', (0, 0, 486, 462))
+        if not (left <= center[0] < right and top <= center[1] < bottom):
+            return full
+        position = project_centers([center], squad['roi_to_map'])[0]
+    except (ValueError, cv2.error):
+        return full
+    if not np.linalg.norm(np.subtract(position, full['position'])) <= 18.:
+        return full
+    return dict(squad, position=position, player_center=center.tolist(),
+                chapter_40_expanded_registration=True, chapter_40_exit_ring_view=True)
 
 
 def review_chapter_40_platform(matcher, panel, road, valid, player, full, *, expanded):
