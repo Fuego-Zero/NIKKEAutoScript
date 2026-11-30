@@ -67,16 +67,19 @@ class CampaignObserver:
             return (icon[:, :, 2] < 130).mean() > 0.5
         return False
 
-    def observe(self, image, identity, captured_at=None, objects=True, expected_squad=None, known_squad=None):
+    def observe(self, image, identity, captured_at=None, objects=True, expected_squad=None, known_squad=None,
+                exit_bend_seed=None):
         """在一个截图作用域内生成完整观测，所有消费者共享场景和当前小地图的原始推理。
 
         模式由本帧确定，缩略与展开互斥；异常退出也清理作用域，不能把结果交给下一帧。
         其余定位、对象筛选与已知小队参数保持原语义。
         """
         with observation_frame(image) as inputs:
-            return self._observe(inputs.image, identity, captured_at, objects, expected_squad, known_squad)
+            return self._observe(inputs.image, identity, captured_at, objects, expected_squad, known_squad,
+                                 exit_bend_seed)
 
-    def _observe(self, image, identity, captured_at=None, objects=True, expected_squad=None, known_squad=None):
+    def _observe(self, image, identity, captured_at=None, objects=True, expected_squad=None, known_squad=None,
+                exit_bend_seed=None):
         """观测一帧 1776×999 BGR 客户区截图，返回界面与导航共用的章节快照。
 
         identity 是已确认的（章节号, 难度）；章节变化会丢掉地图缓存并重新加载，加载失败只告警，
@@ -163,7 +166,8 @@ class CampaignObserver:
                 options = ({'expected_position': expected_squad}
                            if mode == 'expanded' and expected_squad is not None else {})
             registration = self.locate(snapshot, chapter, panel, road, valid, player, enemies,
-                                       compact_image=image if mode == 'compact' else None, **options)
+                                       compact_image=image if mode == 'compact' else None,
+                                       exit_bend_seed=exit_bend_seed, **options)
             # 屏障投影链（barriers.scene_chart）按「紧凑面板 × a 后钉在展开 ROI 中心」标定，
             # 而展开形态的面板是原始展开 ROI 的坐标系，与那套标定不同源，
             # 直接把这份配准喂进去会让屏障落点整体偏。展开帧不标屏障，等下一次紧凑帧再标。
@@ -224,7 +228,7 @@ class CampaignObserver:
         return players, enemies
 
     def locate(self, snapshot, chapter, panel, road, valid, player, markers, expected_position=None,
-               known_squad=None, compact_image=None):
+               known_squad=None, compact_image=None, exit_bend_seed=None):
         """对一份已裁好的小地图面板做底图配准并把结果写进快照。
 
         panel/road/valid/player/markers 必须同属这一份面板的像素坐标系（紧凑与展开形态各调一次），
@@ -246,7 +250,8 @@ class CampaignObserver:
                 result = review_chapter_40_west_ramp_view(self.matcher, panel, road, valid, player,
                                                           known_squad, result)
         if chapter == 40 and snapshot['minimap']['mode'] == 'expanded' and expected_position is None:
-            result = review_chapter_40_expanded(self.matcher, panel, road, valid, player, result)
+            result = review_chapter_40_expanded(self.matcher, panel, road, valid, player, result,
+                                               exit_bend_seed=exit_bend_seed if known_squad is None else None)
         anchor = expected_position if known_squad is None else known_squad
         if (anchor is not None and snapshot['minimap']['mode'] == 'expanded'
                 and result['status'] == 'needs_review' and result['road_iou'] < ACCEPT_ROAD_IOU):
@@ -264,6 +269,8 @@ class CampaignObserver:
                      'chapter_40_north_ramp_reframe'):
             if result.get(name):
                 snapshot['localization_diagnostics'][name] = True
+        if result.get('chapter_40_exit_bend_seed') is not None:
+            snapshot['localization_diagnostics']['chapter_40_exit_bend_seed'] = result['chapter_40_exit_bend_seed']
         if result['status'] != 'accepted':
             failed = [name for name, passed in
                       (('road_iou', result['road_iou'] >= ACCEPT_ROAD_IOU),

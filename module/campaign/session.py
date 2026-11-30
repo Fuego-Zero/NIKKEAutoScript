@@ -28,8 +28,8 @@ from module.campaign.vision.chapter import chapter_identity
 from module.campaign.vision import battle
 from module.campaign.vision.minimap import terrain
 from module.campaign.vision.observation import EXPANDED_ROI
-from module.campaign.vision.perception import (CHAPTER_40_MAP_SHA256, chapter_40_north_ramp,
-                                             expanded_minimap_masks, project_centers)
+from module.campaign.vision.perception import (CHAPTER_40_MAP_SHA256, chapter_40_exit_bend,
+                                             chapter_40_north_ramp, expanded_minimap_masks, project_centers)
 from module.campaign.vision.surface_motion import project
 from module.campaign.window import CampaignWindow, WindowChanged
 from module.campaign.scene_session import CampaignBattleActions, CampaignInput
@@ -1267,7 +1267,7 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
         snapshot = self.observe_frame(field, **options)
         if retry_localization and expanded and snapshot.get('localization') != 'accepted':
             ramp = (known_squad is not None and self.localizer.matcher.digest == CHAPTER_40_MAP_SHA256
-                    and chapter_40_north_ramp(known_squad))
+                    and (chapter_40_north_ramp(known_squad) or chapter_40_exit_bend(known_squad)))
             horizontal = CHAPTER_40_RAMP_RETRY_PIXELS if ramp else EXPANDED_RETRY_PIXELS
             offsets = [((1., 0.), horizontal)]
             if ramp and known_squad[0] >= 1046.:
@@ -1479,7 +1479,9 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
                     self.pan_expanded((0., 1.), distance=distance)
                 else:
                     self.pan_expanded(PAN_DIRECTIONS[(attempt - 1) % len(PAN_DIRECTIONS)])
-            snapshot = self.observe_frame(self.win.client())
+            diagnostics = snapshot.get('localization_diagnostics') or {}
+            seed = diagnostics.get('chapter_40_exit_bend_seed') if attempt == 1 else None
+            snapshot = self.observe_frame(self.win.client(), exit_bend_seed=seed)
             if snapshot['localization'] == 'accepted':
                 logger.info(f"第 {attempt + 1}/{LOCALIZE_RETRIES} 次展开视野重试定位成功："
                             f"小队位置 {points_text(snapshot['squad'])}，耗时 {watch}")
@@ -1567,7 +1569,7 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
         stationary = self.stationary_squad()
         ramp = (tag == 'scan_00' and stationary is not None
                 and self.localizer.matcher.digest == CHAPTER_40_MAP_SHA256
-                and chapter_40_north_ramp(stationary))
+                and (chapter_40_north_ramp(stationary) or chapter_40_exit_bend(stationary)))
         horizontal = CHAPTER_40_RAMP_RETRY_PIXELS if ramp else EXPANDED_RETRY_PIXELS
         # 40-32 战后水平拖过来只见到接道的一部分，再向下移一小段以露出转角。
         reframe = ramp and stationary[0] >= 1046.
@@ -1707,6 +1709,7 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
         panel = located[0]
         step = np.array([panel.shape[1], panel.shape[0]], float) * SCAN_ARM_STEP
         scanned = 0
+        exit_bend = (self.localizer.matcher.digest == CHAPTER_40_MAP_SHA256 and chapter_40_exit_bend(squad))
         directions = ((0., 0.), (1., 0.), (-1., 0.), (0., 1.), (0., -1.))
         for index, direction in enumerate(directions):
             if index == 0:
@@ -1714,6 +1717,9 @@ class CampaignSession(CampaignBattleActions, NavigationSession):
                 scanned += 1
                 continue
             vector = step * np.asarray(direction, float)
+            if exit_bend and index == 1:
+                # 北侧转角向西的窄路需要中间一屏，避免一次大拖跳过小队前方的平台入口。
+                vector *= .5
             sent = 0
             for stop in range(SCAN_ARM_STOPS):
                 if self.drag_expanded_offset(vector) is None:

@@ -16,6 +16,7 @@ from module.campaign.session import (
 from module.campaign.navigation.progress import NavigationStalled
 from module.campaign.timing import Stopwatch
 from module.campaign.vision.battle import score_text, value_text
+from module.campaign.vision.perception import CHAPTER_40_MAP_SHA256, chapter_40_exit_bend
 from module.campaign.window import WindowChanged
 from module.base.timer import Timer
 from module.campaign.navigation.movement import navigate
@@ -1158,6 +1159,7 @@ class CampaignExecutor:
                             and (goal is None or goal['kind'] != 'review_block')):
                         camera_options = {'known_squad': list(snapshot['squad'])}
                     if self.needs_expansion(goal, snapshot):
+                        previous_goal = goal
                         logger.info(f'当前视野不足（目标：{goal_brief(goal)}），'
                                     f'先展开大地图补充视野再决策。')
                         expanded_for_scout = (self.purpose == 'story'
@@ -1168,6 +1170,16 @@ class CampaignExecutor:
                             self.plan_tick(self.session.snapshot(expanded=True), advance=False)
                             snapshot = self.session.snapshot()
                         goal = self.plan_tick(snapshot, advance=False)
+                        map_info, squad = snapshot.get('map') or {}, snapshot.get('squad')
+                        # 40-33 后的展开窗口没覆盖西侧敌人时，先按历史线索补齐西侧道路。
+                        if (expanded_for_scout and located(snapshot) and squad is not None
+                                and map_info.get('image_sha256') == CHAPTER_40_MAP_SHA256
+                                and chapter_40_exit_bend(squad) and previous_goal is not None
+                                and previous_goal.get('reason') == 'review_enemy_hint'
+                                and previous_goal['position'][0] <= squad[0] - 100.
+                                and goal is not None and goal.get('reason') == 'explore_by_elevator'):
+                            goal = previous_goal
+                            logger.info('北侧转角继续侦察西侧敌人线索的前置道路。')
                     goal, snapshot = self.scout_until_ready(goal, snapshot, camera_options,
                                                            expanded_for_scout=expanded_for_scout)
                     self.session.record('planning_result', goal=goal, snapshot=snapshot,

@@ -363,7 +363,8 @@ def review_chapter_40_viewport(matcher, image, known_squad, original):
     if matcher.digest != CHAPTER_40_MAP_SHA256 or original['status'] != 'needs_review':
         return original
     if (chapter_40_bridge_position(known_squad) or chapter_40_north_bend(known_squad)
-            or chapter_40_north_platform_entry(known_squad) or chapter_40_north_ramp(known_squad)):
+            or chapter_40_north_platform_entry(known_squad) or chapter_40_north_ramp(known_squad)
+            or chapter_40_exit_bend(known_squad)):
         return review_chapter_40_bridge_compact(matcher, image, known_squad, original)
     x, y = known_squad
     west_ramp = chapter_40_west_ramp(known_squad)
@@ -415,7 +416,7 @@ def review_chapter_40_west_ramp_view(matcher, panel, road, valid, center, known_
     return original if result is original else dict(result, chapter_40_west_ramp_registration=True)
 
 
-def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
+def review_chapter_40_expanded(matcher, panel, road, valid, player, full, exit_bend_seed=None):
     """在第 40 章南侧弯道复核展开面板的中央道路，供镜头和小队定位使用。
 
     先要求展开全图筛出明确位置，再用两个窗口核对位置与透视。只标记主窗口内的地图覆盖，
@@ -425,6 +426,23 @@ def review_chapter_40_expanded(matcher, panel, road, valid, player, full):
             or full['status'] != 'needs_review' or full['search_scope'] != 'full'):
         return full
     x, y = full['position']
+    if (985. <= x <= 1006. and 145. <= y <= 160.
+            and 237. <= player[0] <= 262. and 264. <= player[1] <= 284.
+            and .56 <= full['road_iou'] <= .608 and full['coarse_margin'] >= .065
+            and 58. <= full['parameter_spread_px'] <= 100.):
+        # 40-33 战后居中帧只能用于限定回正范围，下一帧须重新复核两片道路。
+        return dict(full, chapter_40_exit_bend_seed=list(full['position']))
+    if (exit_bend_seed is not None and 921. <= x <= 962. and 96. <= y <= 129.
+            and 319. <= player[0] <= 353. and 263. <= player[1] <= 288.
+            and .62 <= full['road_iou'] < ACCEPT_ROAD_IOU and full['coarse_margin'] >= .05
+            and 50. <= full['parameter_spread_px'] <= 100.):
+        windows = (((116, 206, 433, 421), .704), ((114, 210, 439, 420), .704),
+                   ((102, 210, 436, 424), .706))
+        probes = (player + [[0, 0], [-28, -24], [28, -24], [-28, 24], [28, 24]]).tolist()
+        bend = match_chapter_40_windows(MapMatcher(matcher.package), panel, road, valid, player,
+                                       exit_bend_seed, full, windows, probes)
+        if bend is not full:
+            return dict(bend, chapter_40_expanded_registration=True)
     if (895. <= x <= 988. and 471. <= y <= 575.) or (995. <= x <= 1138. and 510. <= y <= 568.):
         return review_chapter_40_platform(matcher, panel, road, valid, player, full, expanded=True)
     elevator_exit = 587. <= x <= 646. and 335. <= y <= 437.
@@ -787,6 +805,12 @@ def chapter_40_north_platform_entry(position):
     return 1057. <= x <= 1068. and 312. <= y <= 323.
 
 
+def chapter_40_exit_bend(position):
+    """40-33 战后北侧转角的小队范围，采用章节底图坐标。"""
+    x, y = position
+    return 995. <= x <= 1020. and 140. <= y <= 164.
+
+
 def chapter_40_north_ramp(position):
     """第 40 章西侧平台下方连接道的小队位置，采用章节底图坐标。"""
     x, y = position
@@ -804,6 +828,7 @@ def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
     past_bend = chapter_40_north_bend(known_squad)
     platform_entry = chapter_40_north_platform_entry(known_squad)
     ramp = chapter_40_north_ramp(known_squad)
+    exit_bend = chapter_40_exit_bend(known_squad)
     try:
         panel, road, valid, ring = minimap_masks(image)
         centered = 101. <= ring[0] <= 116. and 87. <= ring[1] <= 101.
@@ -813,7 +838,13 @@ def review_chapter_40_bridge_compact(matcher, image, known_squad, original):
                        and 113. <= ring[0] <= 122. and 99. <= ring[1] <= 105.)
         if (past_bend or platform_entry or ramp) and not (centered or shifted_ramp or near_center):
             return original
-        if near_center:
+        if exit_bend:
+            if not (101. <= ring[0] <= 118. and 91. <= ring[1] <= 106.):
+                return original
+            # 复核 40-33 战后脚下横向转角，避开下方会混入相似道路的区域。
+            windows = (((40, 78, 143, 119), .727), ((35, 78, 143, 124), .71),
+                       ((37, 77, 142, 122), .705), ((41, 75, 146, 122), .71))
+        elif near_center:
             windows = (((82, 73, 174, 155), .72), ((79, 76, 177, 159), .71),
                        ((74, 73, 178, 159), .71))
         elif shifted_ramp and ring[1] > 101.:
@@ -876,6 +907,18 @@ def review_chapter_40_ramp_neighborhood(matcher, panel, road, valid, player, exp
 def match_chapter_40_bridge_neighborhood(matcher, panel, road, valid, player, expected_position):
     """只凭未移动的小队坐标与同帧两片道路复核东侧桥头附近的视野。"""
     if matcher.digest != CHAPTER_40_MAP_SHA256:
+        return None
+    if chapter_40_exit_bend(expected_position):
+        fresh = MapMatcher(matcher.package)
+        full = fresh.match_panel(panel, road, valid, player)
+        result = review_chapter_40_expanded(fresh, panel, road, valid, player, full,
+                                           exit_bend_seed=expected_position)
+        bounds = result.get('coverage_bounds')
+        distance = float(np.linalg.norm(np.subtract(result['position'], expected_position)))
+        if (result['status'] == 'accepted' and result.get('chapter_40_expanded_registration')
+                and bounds is not None and bounds[0] <= 243 < bounds[2] and bounds[1] <= 231 < bounds[3]
+                and distance <= 10.):
+            return dict(result, anchor_error=distance, neighborhood_cross_checked=True)
         return None
     if chapter_40_north_ramp(expected_position):
         return review_chapter_40_ramp_neighborhood(matcher, panel, road, valid, player, expected_position)
