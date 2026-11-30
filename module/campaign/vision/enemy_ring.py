@@ -55,6 +55,58 @@ class RingFrame:
     squad: list
 
 
+def boss_pedestal_center(image, *, story_anchor=None):
+    """在无常规脚圈识别时定位唯一的 Boss 传送台中心。
+
+    复核紫色椭圆内核、其两侧和下方的红色弧，以及上方红色光柱。只返回避开 HUD 的客户区坐标；
+    目标类型、路径可达性及新帧一致性仍由镜头规划和复核门槛确认。
+    西端平台可传入已识别的主线标记，限定搜索区域，并在内核动画变化时按外环实测尺寸校验。
+    """
+    from module.campaign.vision.perception import squad_arrow
+
+    arrow = squad_arrow(image)
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    purple = cv2.inRange(hsv, (125, 55, 130), (158, 255, 255))
+    purple = cv2.morphologyEx(purple, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    _, _, stats, centers = cv2.connectedComponentsWithStats(purple)
+    red = cv2.inRange(hsv, (0, 38, 165), (12, 255, 255))
+    red |= cv2.inRange(hsv, (168, 38, 165), (179, 255, 255))
+    matches = []
+    for (_, _, width, height, area), center in zip(stats[1:], centers[1:]):
+        if not 24 <= width <= 72 or not 10 <= height <= 42:
+            continue
+        covered = (arrow is not None and np.all(np.abs(arrow - center) <= [width + 8, 30]))
+        if covered:
+            if not .9 <= width / height <= 3.5 or area < .25 * width * height:
+                continue
+            # 箭头边缘会把稀疏轮廓拉宽，先按紫色实测面积限制长轴，再限制椭圆短轴。
+            width = min(width, round(np.sqrt(area / .30)))
+            height = min(height, width // 2)
+        elif not (1.3 if story_anchor is not None else 1.5) <= width / height <= 3.5 or area < .38 * width * height:
+            continue
+        x, y = np.rint(center).astype(int)
+        if story_anchor is None:
+            rx, ry = int(width * 1.75), int(height * 1.8)
+        else:
+            dx, dy = center - story_anchor
+            if abs(dx) > 30. or not 145. <= dy <= 220.:
+                continue
+            rx, ry = 52, 34
+        if y < 128 or not clickable_ring((x - rx, y - ry, x + rx, y + ry)):
+            continue
+        half_width = width // 2
+        beam = red[y - 128:y - 54, x - half_width:x + half_width]
+        if np.count_nonzero(beam) < .60 * beam.size:
+            continue
+        yy, xx = np.ogrid[-ry:ry + 1, -rx:rx + 1]
+        distance = (xx / rx) ** 2 + (yy / ry) ** 2
+        arc = (distance >= .60) & (distance <= 1.06)
+        ring = red[y - ry:y + ry + 1, x - rx:x + rx + 1] > 0
+        if all(ring[arc & side].mean() >= .35 for side in (xx < 0, xx > 0, yy >= 0)):
+            matches.append(center)
+    return matches[0] if len(matches) == 1 else None
+
+
 def observe_rings(image, panel, matrix, viewport, observe_squad=True, track_scene=True):
     """检测脚圈、紧凑小地图标记和场景纹理；只接受模型规定的客户区尺寸，不发输入。
 

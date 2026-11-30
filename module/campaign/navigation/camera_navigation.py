@@ -486,8 +486,44 @@ def prepare_compact_reference(session, matcher, start, squad_position, *, known_
     return field, panel, road, valid, current, reference
 
 
+def west_platform_enemy_ring(field, frame, target, squad):
+    """以第 40 章西端平台的传送台、主线标记和唯一普通脚圈复核当前目标。"""
+    from module.campaign.vision.enemy_ring import boss_pedestal_center
+    from module.campaign.vision.story_marker import story_markers
+
+    if len(frame.squad) != 1 or np.linalg.norm(frame.squad[0] - squad) > 12.:
+        return None
+    if sorted(label for label, _ in frame.enemies) != ['minimap_enemy_boss', 'minimap_enemy_normal']:
+        return None
+    enemies = dict(frame.enemies)
+    enemy = enemies['minimap_enemy_normal']
+    boss = enemies['minimap_enemy_boss']
+    separation = enemy - boss
+    if (np.linalg.norm(enemy - target) > 18. or abs(separation[0]) > 18.
+            or not 28. <= separation[1] <= 65.):
+        return None
+
+    arrow = perception.squad_arrow(field)
+    markers = story_markers(field)
+    if arrow is None or len(markers) != 1 or markers[0]['kind'] != 'scene':
+        return None
+    ground = np.asarray(arrow, float) + [0., goto.ARROW_GROUND_OFFSET]
+    centers = frame.centers[np.linalg.norm(frame.centers - ground, axis=1) > 20.]
+    if len(centers) != 1 or not inside(centers[0], FIELD_BOUNDS):
+        return None
+    click = centers[0]
+    pedestal = boss_pedestal_center(field, story_anchor=markers[0]['position'])
+    if pedestal is None:
+        return None
+    # 这段甲板的实景方向与小地图不同：只接受主线标记下方的传送台和它右侧的独立脚圈。
+    if (not inside(pedestal - ground, (-130., 75., -55., 140.))
+            or not inside(click - pedestal, (75., -22., 150., 34.))):
+        return None
+    return click
+
+
 def confirm_ring_click(session, matcher, reference, field, viewport, scale_a, target, squad_position, click,
-                       enemy_kind='normal', direction_assist=False):
+                       enemy_kind='normal', direction_assist=False, west_platform=False):
     """重新识别点击前的新帧，只返回本帧再次确认的原目标脚圈中心。
 
     不以整片场景像素是否相同判断镜头稳定，避免河流或角色动画使有效匹配失效。
@@ -529,6 +565,10 @@ def confirm_ring_click(session, matcher, reference, field, viewport, scale_a, ta
                                                enemy_kind=enemy_kind)
             if direction.get('click') is None or not np.allclose(direction['click'], result['click']):
                 raise ValueError(f'原目标方向复核未通过：{direction["reason"]}')
+        if west_platform:
+            platform_click = west_platform_enemy_ring(fresh, rings, target, squad_position)
+            if platform_click is None or not np.allclose(platform_click, result['click']):
+                raise ValueError('西端平台的新帧未确认主线传送台和普通敌人。')
         latest_click = np.asarray(result['click'], float)
         center_shift = float(np.linalg.norm(latest_click - click))
     except (OSError, ValueError, RuntimeError, cv2.error, np.linalg.LinAlgError) as error:
@@ -631,6 +671,7 @@ def plan_world_move_compact(session, observation, target, max_pans=12, batch_lim
     gain, responses, stalled, batch_pans = 1., [], 0, 0
     west_ramp = (matcher.digest == perception.CHAPTER_40_MAP_SHA256
                  and perception.chapter_40_west_ramp(squad_position))
+    previously_unmoved = False
     session.camera_pans = getattr(session, 'camera_pans', 0)
     for count in range(max_pans + 1):
         session.check()
@@ -676,6 +717,20 @@ def plan_world_move_compact(session, observation, target, max_pans=12, batch_lim
                 session.emit(state='planning', navigation_method='enemy_ring', camera_pans=session.camera_pans,
                              plan_camera_pans=count, planned_target=target.tolist(), click=click.tolist(),
                              message='目标脚圈两帧匹配通过，采用脚圈中心作为点击落点')
+                return click
+        if (enemy_assist and enemy_kind == 'normal' and ring_trusted and stalled == 1
+                and previously_unmoved and matcher.digest == perception.CHAPTER_40_MAP_SHA256
+                and 730. <= squad_position[0] <= 773. and 109. <= squad_position[1] <= 150.
+                and 620. <= target[0] <= 670. and 145. <= target[1] <= 186.
+                and current_rings is not None):
+            click = west_platform_enemy_ring(field, current_rings, target, squad_position)
+            if click is not None:
+                click = confirm_ring_click(session, matcher, current_rings, field, viewport, scale_a,
+                                           target, squad_position, click, west_platform=True)
+                session.last_plan_enemy_ring = True
+                session.emit(state='planning', navigation_method='enemy_ring', camera_pans=session.camera_pans,
+                             plan_camera_pans=count, planned_target=target.tolist(), click=click.tolist(),
+                             message='40 章西端平台镜头未移动，已用主线传送台和新帧复核普通敌人脚圈')
                 return click
         # 本次一步平移都还没发时不拿 1 当跟手比例：落点偏移会缩水一半（见 target_view_offset），
         # 上一次会话测到的比例比 1 更接近当前相机。
@@ -815,6 +870,7 @@ def plan_world_move_compact(session, observation, target, max_pans=12, batch_lim
             stalled += 1
             if stalled >= 2:
                 raise ValueError('连续两次平移没有产生有效位移；未发送移动点击。')
+        previously_unmoved = source == 'accepted' and np.linalg.norm(actual) <= 3.
         matrix, scale_a = use_matrix, use_a
         road_prev = road
         session.camera_pans += 1
